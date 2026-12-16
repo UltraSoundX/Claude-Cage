@@ -941,6 +941,14 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 			}
 		}
 	}
+	// Feature: GeoIP Host Fallback - BEGIN
+	locationChanged := oldPrefs.LocationHostFallback != v.Preferences.LocationHostFallback
+	if locationChanged && !changed && wasReady {
+		if err = s.revokeNetworkNow("定位查询方式已变化，正在重新检查出口", false); err != nil {
+			return err
+		}
+	}
+	// Feature: GeoIP Host Fallback - END
 	if v.Config.RequireManagedProxy(s.profile) == nil {
 		err = s.saveExitPolicyConfig(v.Config)
 	} else {
@@ -963,6 +971,12 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 	}
 	s.mu.Lock()
 	s.preferences = v.Preferences
+	// Feature: GeoIP Host Fallback - BEGIN
+	if locationChanged {
+		s.invalidateHostLocationsLocked()
+	}
+	recheckLocation := locationChanged && !changed && wasReady && !s.networkPaused && !s.closing
+	// Feature: GeoIP Host Fallback - END
 	token, ready := s.credentials.Token, s.ready
 	s.mu.Unlock()
 	s.jobs.execution().settingsSaved()
@@ -995,6 +1009,13 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 			}
 		}
 	}
+	// Feature: GeoIP Host Fallback - BEGIN
+	if recheckLocation && !egressChanged {
+		if err = s.runSafetyCheck(); err != nil {
+			return fmt.Errorf("设置已保存，出口复检未通过：%w", err)
+		}
+	}
+	// Feature: GeoIP Host Fallback - END
 	if !changed && ready && browserHomeURL(oldPrefs) != browserHomeURL(v.Preferences) {
 		ctx, cancel := s.controlContext()
 		defer cancel()

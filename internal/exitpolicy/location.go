@@ -88,6 +88,7 @@ type LookupOptions struct {
 	// used only at country level: region and city are left empty, so it can
 	// never bind or fail a state, province or city rule.
 	IPInfoFallback bool
+	HostFallback   bool // Feature: GeoIP Host Fallback - handled only by the workbench.
 }
 
 // IPInfoFallbackHost is the third party contacted when the opt-in fallback is on.
@@ -103,7 +104,8 @@ func Lookup(ctx context.Context, client *http.Client, address net.IP) (Location,
 // rejections. Its message never includes the measured address.
 type LocationLookupError struct {
 	error
-	Code string
+	Code    string
+	Summary string // Feature: GeoIP Host Fallback - provider-only diagnostics without routing advice.
 }
 
 const (
@@ -114,6 +116,17 @@ const (
 
 // LookupWithOptions is Lookup with the user's opt-in fallbacks.
 func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP, options LookupOptions) (Location, error) {
+	// Feature: GeoIP Host Fallback - BEGIN
+	return lookupProviders(ctx, client, address, options.IPInfoFallback, false)
+}
+
+// LookupHostFallback uses only the two approved providers with a caller-supplied client.
+func LookupHostFallback(ctx context.Context, client *http.Client, address net.IP) (Location, error) {
+	return lookupProviders(ctx, client, address, true, true)
+}
+
+func lookupProviders(ctx context.Context, client *http.Client, address net.IP, ipInfo, host bool) (Location, error) {
+	// Feature: GeoIP Host Fallback - END
 	type provider struct {
 		name             string
 		url              string
@@ -128,7 +141,7 @@ func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP,
 		{"GeoJS", "https://get.geojs.io/v1/ip/geo/" + address.String() + ".json", false, false, false},
 		{"ipapi.co", "https://ipapi.co/" + address.String() + "/json/", false, false, false},
 	}
-	if options.IPInfoFallback {
+	if ipInfo { // Feature: GeoIP Host Fallback
 		providers = append(providers, provider{IPInfoFallbackHost, "https://" + IPInfoFallbackHost + "/" + address.String() + "/json", false, true, true})
 	}
 	failures := make([]string, 0, len(providers))
@@ -137,8 +150,31 @@ func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP,
 		if err := ctx.Err(); err != nil {
 			return Location{}, err
 		}
-		loc, err := queryLocation(ctx, client, provider.url, provider.requireSuccess, provider.countryFieldCode, address)
+		// Feature: GeoIP Host Fallback - BEGIN
+		requestCtx := ctx
+		var cancel context.CancelFunc
+		if host {
+			var timeout time.Duration
+			switch provider.name {
+			case "ipwho.is":
+				timeout = 3 * time.Second
+			case IPInfoFallbackHost:
+				timeout = 5 * time.Second
+			default:
+				continue
+			}
+			requestCtx, cancel = context.WithTimeout(ctx, timeout)
+		}
+		loc, err := queryLocation(requestCtx, client, provider.url, provider.requireSuccess, provider.countryFieldCode, address)
+		if cancel != nil {
+			cancel()
+		}
+		if host && ctx.Err() != nil {
+			return Location{}, ctx.Err()
+		}
+		// Feature: GeoIP Host Fallback - END
 		if err == nil {
+			loc.Provider = provider.name // Feature: GeoIP Host Fallback
 			if loc.Network != nil {
 				loc.Network.Source = provider.name
 			}
@@ -164,7 +200,13 @@ func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP,
 	if err := ctx.Err(); err != nil {
 		return Location{}, err
 	}
-	return Location{}, &LocationLookupError{Code: code, error: fmt.Errorf("已测得出口 IP，但位置查询均失败（%s）；请重试或切换节点。未使用直连回退", strings.Join(failures, "；"))}
+	// Feature: GeoIP Host Fallback - BEGIN
+	if host {
+		return Location{}, &LocationLookupError{Code: code, error: fmt.Errorf("宿主直连定位失败（%s）", strings.Join(failures, "；"))}
+	}
+	// Feature: GeoIP Host Fallback - END
+	summary := strings.Join(failures, "；") // Feature: GeoIP Host Fallback
+	return Location{}, &LocationLookupError{Code: code, Summary: summary, error: fmt.Errorf("已测得出口 IP，但位置查询均失败（%s）；请重试或切换节点。未使用直连回退", summary)}
 }
 
 func queryLocation(ctx context.Context, client *http.Client, endpoint string, requireSuccess, countryFieldCode bool, address net.IP) (Location, error) {

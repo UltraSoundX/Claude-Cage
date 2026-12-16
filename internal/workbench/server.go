@@ -131,6 +131,7 @@ type Server struct {
 	safety                  safetyState
 	recovery                networkRecovery
 	locations               map[string]Location
+	locationProbes          map[*http.Request]context.CancelFunc // Feature: GeoIP Host Fallback
 	monitorCancel           context.CancelFunc
 	networkMonitorDone      chan struct{}
 	projectOperationWaiters int
@@ -651,6 +652,7 @@ func (s *Server) proposedWithOptions(w http.ResponseWriter, r *http.Request) (sa
 	input.TLSClientHelloSplit = s.preferences.TLSClientHelloSplit
 	input.LocationIPInfoFallback = s.preferences.LocationIPInfoFallback
 	input.AutoDismissHostTerminals = s.preferences.AutoDismissHostTerminals
+	input.LocationHostFallback = s.preferences.LocationHostFallback // Feature: GeoIP Host Fallback
 	input.EgressInterface = s.preferences.EgressInterface
 	s.mu.Unlock()
 	// Clients predating the DNS options keep the saved ones.
@@ -708,6 +710,17 @@ func (s *Server) checkDNS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
+	// Feature: GeoIP Host Fallback - BEGIN
+	ctx, cancel := context.WithCancel(r.Context())
+	r = r.WithContext(ctx)
+	s.mu.Lock()
+	if s.locationProbes == nil {
+		s.locationProbes = make(map[*http.Request]context.CancelFunc)
+	}
+	s.locationProbes[r] = cancel
+	s.mu.Unlock()
+	defer func() { cancel(); s.mu.Lock(); delete(s.locationProbes, r); s.mu.Unlock() }()
+	// Feature: GeoIP Host Fallback - END
 	v, ok := s.proposed(w, r)
 	if !ok {
 		return

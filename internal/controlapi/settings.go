@@ -40,6 +40,8 @@ type Preferences struct {
 	// after the five default location providers all fail. Off by default; its
 	// answer counts at country level only.
 	LocationIPInfoFallback bool `json:"location_ipinfo_fallback,omitempty"`
+	// Feature: GeoIP Host Fallback
+	LocationHostFallback bool `json:"location_host_fallback,omitempty"`
 	// AutoDismissHostTerminals closes the workbench tab of a Claude terminal
 	// started from a host terminal once its process exits normally. Off by
 	// default; a stop, disconnect or lock keeps the ended tab listed.
