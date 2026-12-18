@@ -25,7 +25,8 @@ import (
 type Preferences = controlapi.Preferences
 
 func locationOptions(p Preferences) exitpolicy.LookupOptions {
-	return exitpolicy.LookupOptions{IPInfoFallback: p.LocationIPInfoFallback}
+	// Feature: GeoIP Host Fallback
+	return exitpolicy.LookupOptions{IPInfoFallback: p.LocationIPInfoFallback, HostFallback: p.LocationHostFallback}
 }
 
 const defaultBrowserHomeURL = "https://www.bing.com/"
@@ -119,6 +120,10 @@ func (s *Server) prepareEnvironment() error {
 
 type Settings = controlapi.Settings
 type Location struct {
+	// Feature: GeoIP Host Fallback - BEGIN
+	Provider     string `json:"location_provider,omitempty"`
+	HostFallback bool   `json:"host_fallback,omitempty"`
+	// Feature: GeoIP Host Fallback - END
 	IP                       string                       `json:"ip"`
 	Country                  string                       `json:"country"`
 	CountryCode              string                       `json:"country_code"`
@@ -213,8 +218,7 @@ func mountableEnvironmentDir(dir string) error {
 	return errors.New("Cage 的内部传输目录 " + dir + " " + reason + "。该目录位于 Cage 配置目录旁，用户目录含空格（例如 Windows 账户名含空格）时就会出现。请把 Cage 配置目录移到不含空格的路径后再启动，步骤见故障排查文档“用户目录含空格时环境无法启动”。")
 }
 
-// probeLocation uses the same fail-closed transport as the VM. No host resolver,
-// environment proxy, or direct fallback participates, including redirects.
+// Feature: GeoIP Host Fallback - only geolocation of a measured IP may use the host.
 func probeLocation(ctx context.Context, c cage.Config, options exitpolicy.LookupOptions) (Location, error) {
 	ip, err := cage.ProbeExitIP(ctx, c)
 	if err != nil {
@@ -256,5 +260,10 @@ func probeLocationForIP(ctx context.Context, c cage.Config, ip string, options e
 	transport := &http.Transport{Proxy: nil, DialContext: e.DialContext, ForceAttemptHTTP2: true}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
+	// Feature: GeoIP Host Fallback - BEGIN
+	if options.HostFallback {
+		return lookupWithHostFallback(ctx, client, address, options, newHostLocationClient)
+	}
+	// Feature: GeoIP Host Fallback - END
 	return lookupLocation(ctx, client, address, options)
 }

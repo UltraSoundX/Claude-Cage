@@ -20,6 +20,7 @@ type Policy struct {
 }
 
 type Location struct {
+	Provider                      string `json:"-"` // Feature: GeoIP Host Fallback
 	IP, CountryCode, Region, City string
 	Country, RegionCode, Timezone string
 	CheckedAt                     time.Time

@@ -139,6 +139,8 @@ export function SettingsPanel({
       browser_home_url: undefined,
       exit_policy: canonicalExitPolicy(value.exit_policy),
     };
+    // Feature: GeoIP Host Fallback
+    if (!copy.location_host_fallback) delete copy.location_host_fallback;
     if (!copy.egress_interface) delete copy.egress_interface;
     if (!copy.auto_dismiss_host_terminals) delete copy.auto_dismiss_host_terminals;
     return JSON.stringify(copy);
@@ -168,7 +170,8 @@ export function SettingsPanel({
   // Project folders of the other guest systems are always read directly.
   const update = (key, value) => {
     setDraft((p) => ({ ...p, [key]: value }));
-    if (["dns_url", "dns_fallback_urls", "dns_public_fallback", "egress_interface"].includes(key)) {
+    // Feature: GeoIP Host Fallback
+    if (["dns_url", "dns_fallback_urls", "dns_public_fallback", "egress_interface", "location_host_fallback"].includes(key)) {
       setProbe(null);
       setProbeFailed(false);
     }
@@ -277,7 +280,10 @@ export function SettingsPanel({
     contentRef.current?.scrollTo(0, 0);
   }, [section]);
   const sameInterface = (draft.egress_interface || "") === (current.egress_interface || "");
-  const currentLoc = probe || (sameInterface ? status.location : null);
+  // Feature: GeoIP Host Fallback - BEGIN
+  const sameLookup = Boolean(draft.location_host_fallback) === Boolean(current.location_host_fallback);
+  const currentLoc = probe || (sameInterface && sameLookup ? status.location : null);
+  // Feature: GeoIP Host Fallback - END
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
@@ -379,6 +385,11 @@ export function SettingsPanel({
                           <>
                             <code>{currentLoc.ip}</code>
                             {currentLoc.timezone && <span>{currentLoc.timezone}</span>}
+                            {/* Feature: GeoIP Host Fallback - BEGIN */}
+                            {currentLoc.location_provider && (
+                              <span>{currentLoc.host_fallback ? tr("宿主直连回退") : tr("经代理查询")} · {currentLoc.location_provider}</span>
+                            )}
+                            {/* Feature: GeoIP Host Fallback - END */}
                             {currentLoc.checked_at && (
                               <span>
                                 {new Date(currentLoc.checked_at).toLocaleTimeString(document.documentElement.lang, {
@@ -531,6 +542,20 @@ export function SettingsPanel({
                           onChange={(e) => update("location_ipinfo_fallback", e.target.checked)}
                         />
                       </label>
+                      {/* Feature: GeoIP Host Fallback - BEGIN */}
+                      <label className="settings-row settings-switch-row">
+                        <span className="settings-row-copy">
+                          <strong>{tr("允许宿主直连备用查询归属地")}</strong>
+                          <small>{tr("当所选代理无法完成归属地查询时，允许宿主直接向 ipwho.is、ipinfo.io 查询已测得的出口 IP。第三方服务可能关联宿主与代理出口 IP。此设置不会改变客机业务流量的代理路径。")}</small>
+                        </span>
+                        <input
+                          role="switch"
+                          type="checkbox"
+                          checked={Boolean(draft.location_host_fallback)}
+                          onChange={(e) => update("location_host_fallback", e.target.checked)}
+                        />
+                      </label>
+                      {/* Feature: GeoIP Host Fallback - END */}
                     </div>
                   </div>
                 </details>

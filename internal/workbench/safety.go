@@ -290,6 +290,10 @@ func (s *Server) finishLocationProbe(ctx context.Context, observed *cage.GateSta
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Feature: GeoIP Host Fallback - ignore superseded probes and unsaved host previews.
+	if ctx.Err() != nil || (loc.HostFallback && !s.preferences.LocationHostFallback) {
+		return ctx.Err()
+	}
 	delete(s.locations, loc.IP)
 	if probeErr != nil && s.location != nil && s.location.IP == loc.IP {
 		s.location = nil
@@ -953,7 +957,7 @@ func (s *Server) locationForIP(ctx context.Context, cfg cage.Config, ip string) 
 	}
 	options := locationOptions(s.preferences)
 	s.mu.Unlock()
-	if ok && time.Since(loc.CheckedAt) < time.Hour && loc.CountryCode != "" {
+	if ok && loc.usableFor(ip, options, time.Now()) { // Feature: GeoIP Host Fallback
 		return loc, nil
 	}
 	loc, err := probeLocationForIP(ctx, cfg, ip, options)
@@ -961,12 +965,17 @@ func (s *Server) locationForIP(ctx context.Context, cfg cage.Config, ip string) 
 		return Location{}, err
 	}
 	s.mu.Lock()
+	// Feature: GeoIP Host Fallback - do not commit canceled monitor results.
+	if ctx.Err() != nil || options != locationOptions(s.preferences) {
+		s.mu.Unlock()
+		return Location{}, context.Canceled
+	}
 	if s.locations == nil {
 		s.locations = map[string]Location{}
 	}
 	if len(s.locations) >= 64 {
 		for key, value := range s.locations {
-			if time.Since(value.CheckedAt) >= time.Hour {
+			if !value.usableFor(key, options, time.Now()) { // Feature: GeoIP Host Fallback
 				delete(s.locations, key)
 			}
 		}
@@ -983,20 +992,38 @@ func (s *Server) locationForIP(ctx context.Context, cfg cage.Config, ip string) 
 }
 
 func (s *Server) checkExitPolicy(ctx context.Context, cfg cage.Config, ip string) (cage.CheckState, string) {
+	// Feature: GeoIP Host Fallback - BEGIN
+	state, message, _ := s.checkExitSample(ctx, cfg, ip)
+	return state, message
+}
+
+func (s *Server) checkExitSample(ctx context.Context, cfg cage.Config, ip string) (cage.CheckState, string, string) {
+	// Feature: GeoIP Host Fallback - END
 	policy := cfg.ExitPolicy.Normalized()
 	if state, message := policy.Evaluate(ip, nil); state == cage.CheckFailed {
-		return state, message
+		return state, message, ""
 	}
 	loc, err := s.locationForIP(ctx, cfg, ip)
 	if err != nil {
-		return cage.CheckUnknown, "出口定位暂时不可用，无法确认非中国大陆出口，外网保持关闭"
+		// Feature: GeoIP Host Fallback - expose sanitized provider diagnostics only.
+		var lookup *exitpolicy.LocationLookupError
+		if errors.As(err, &lookup) {
+			return cage.CheckUnknown, "出口定位暂时不可用，外网保持关闭。" + err.Error(), ""
+		}
+		return cage.CheckUnknown, "出口定位暂时不可用，无法确认非中国大陆出口，外网保持关闭", ""
 	}
 	observed := loc.exitLocation()
 	state, message := policy.Evaluate(ip, &observed)
 	s.mu.Lock()
+	// Feature: GeoIP Host Fallback - BEGIN
+	if ctx.Err() != nil || (loc.HostFallback && !s.preferences.LocationHostFallback) {
+		s.mu.Unlock()
+		return cage.CheckUnknown, "定位查询已取消", ""
+	}
 	s.recordLocationProbeLocked(loc, nil)
 	s.mu.Unlock()
-	return state, message
+	return state, message, loc.lookupSource()
+	// Feature: GeoIP Host Fallback - END
 }
 
 // Normal forwarding has a five-second dial deadline. Before checking a closed
@@ -1375,8 +1402,15 @@ func (s *Server) runSafetyCheck() (returned error) {
 	if missing := incompleteExitSamples(hostIP, hostErr, network.Egress, network.err, browser.Network, browserErr); missing != "" {
 		result, message = cage.CheckUnknown, missing
 	} else {
-		for _, ip := range []string{hostIP, network.Egress.IP, browser.Network.IP} {
-			observed, why := s.checkExitPolicy(ctx, cfg, ip)
+		// Feature: GeoIP Host Fallback - BEGIN
+		var sources []string
+		labels := []string{"宿主", "终端", "浏览器"}
+		for i, ip := range []string{hostIP, network.Egress.IP, browser.Network.IP} {
+			observed, why, source := s.checkExitSample(ctx, cfg, ip)
+			if source != "" {
+				sources = append(sources, labels[i]+" "+source)
+			}
+			// Feature: GeoIP Host Fallback - END
 			if observed == cage.CheckFailed {
 				result, message = observed, why
 				break
@@ -1384,6 +1418,10 @@ func (s *Server) runSafetyCheck() (returned error) {
 			if observed == cage.CheckUnknown {
 				result, message = observed, why
 			}
+		}
+		// Feature: GeoIP Host Fallback
+		if len(sources) > 0 {
+			message += "；定位来源：" + strings.Join(sources, "，")
 		}
 	}
 	set("exit_consistency", result, message, "选择非中国大陆出口，并核对静态 IP 或允许地区；静态 IP 和不限地区均须确认出口国家，已有基准不会随重检改变")
